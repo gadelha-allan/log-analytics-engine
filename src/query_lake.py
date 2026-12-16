@@ -6,6 +6,9 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+from fsspec.core import url_to_fs
+
+from .object_storage import is_remote
 
 DEFAULT_LAKE_PATH = "data/processed/logs_lake/**/*.parquet"
 DEFAULT_SQL_DIR = Path(__file__).resolve().parents[1] / "sql"
@@ -38,6 +41,8 @@ def run_analytics_queries(
 
     query_results: dict[str, Any] = {}
     with duckdb.connect() as connection:
+        if is_remote(lake_path):
+            connection.register_filesystem(url_to_fs(lake_path)[0])
         for name in selected_names:
             query_results[name] = connection.execute(
                 load_query(query_files[name], lake_path)
@@ -75,8 +80,8 @@ def main() -> None:
         print("\n".join(query_files))
         return
 
-    lake_root = args.lake_path.split("*")[0]
-    if not Path(lake_root).exists():
+    fs, pattern = url_to_fs(args.lake_path)
+    if not fs.glob(pattern):
         raise SystemExit(
             f"Data lake not found for {args.lake_path!r}. "
             "Run `python -m src.main --generate` first."

@@ -4,3 +4,4 @@ pytest-cov==5.0.0
 ruff==0.6.9
 mypy==1.17.1
 black==24.8.0
+moto[server]==5.1.12
