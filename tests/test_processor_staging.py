@@ -68,9 +68,8 @@ def test_falha_na_preparacao_preserva_publicacao_e_limpa_temporarios(
 
     apply_rules = processor._apply_quality_rules
 
-    def drop_valid_rows(lf: pl.LazyFrame) -> tuple[pl.LazyFrame, pl.LazyFrame]:
-        valid, rejected = apply_rules(lf)
-        return valid.limit(0), rejected
+    def drop_valid_rows(lf: pl.LazyFrame) -> pl.LazyFrame:
+        return apply_rules(lf).filter(pl.col("rejection_reason").is_not_null())
 
     sink_parquet = pl.LazyFrame.sink_parquet
     write_count = 0

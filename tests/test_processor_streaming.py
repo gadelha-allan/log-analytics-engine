@@ -29,6 +29,7 @@ def test_pipeline_retorna_caminhos_sem_materializar_dataset(
     collect = pl.LazyFrame.collect
     iter_batches = processor.pq.ParquetFile.iter_batches
     batch_sizes = []
+    collected = []
 
     def forbid_full_read(*args, **kwargs):
         pytest.fail("O pipeline tentou carregar um dataset completo em memoria")
@@ -36,7 +37,9 @@ def test_pipeline_retorna_caminhos_sem_materializar_dataset(
     def collect_metrics(lf: pl.LazyFrame, *args, **kwargs):
         frame = collect(lf, *args, **kwargs)
         assert set(frame.columns) <= {"len", "rejection_reason", "count"}
-        assert frame.height <= 4
+        assert frame.height <= 5
+        if frame.width:  # Sinks also collect, but return an empty frame.
+            collected.append(frame)
         return frame
 
     def read_batches(parquet, *args, **kwargs):
@@ -60,6 +63,8 @@ def test_pipeline_retorna_caminhos_sem_materializar_dataset(
     assert publication["lake_path"] == str(lake_dir)
     assert publication["quarantine_path"] == str(quarantine_dir)
     assert lake_dir.is_dir() and quarantine_dir.is_dir()
+    # Each extra collect would parse the whole input again.
+    assert len(collected) == 2
     assert sum(batch_sizes) == len(lines)
     assert len(batch_sizes) >= 3
     valid_count, rejected_count = lines.count(valid_line), lines.count(rejected_line)
