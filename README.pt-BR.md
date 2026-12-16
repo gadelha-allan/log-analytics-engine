@@ -1,5 +1,10 @@
 # Log Analytics Engine
 
+[![CI](https://github.com/gadelha-allan/log-analytics-engine/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gadelha-allan/log-analytics-engine/actions/workflows/ci.yml)
+[![Coverage](https://codecov.io/gh/gadelha-allan/log-analytics-engine/branch/main/graph/badge.svg)](https://codecov.io/gh/gadelha-allan/log-analytics-engine)
+[![Python 3.10 | 3.11 | 3.12](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 [English](README.md)
 
 Processa logs de acesso HTTP com Polars e grava Parquet particionado por data. Registros rejeitados ficam na quarentena com a linha original e o motivo. DuckDB executa as consultas SQL, e dbt constrói os modelos Gold usados pelo dashboard Streamlit.
