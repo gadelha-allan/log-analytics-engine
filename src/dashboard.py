@@ -6,10 +6,21 @@ import os
 import duckdb
 import plotly.express as px
 import streamlit as st
+from fsspec.core import url_to_fs
 
-LAKE_PATH = "data/processed/logs_lake/**/*.parquet"
-QUARANTINE_PATH = "data/processed/quarantine/*.parquet"
-GOLD_DATABASE_PATH = "data/log_analytics.duckdb"
+LAKE_PATH = os.getenv(
+    "LOG_ANALYTICS_SILVER_PATH", "data/processed/logs_lake/**/*.parquet"
+)
+QUARANTINE_PATH = os.getenv(
+    "LOG_ANALYTICS_QUARANTINE_PATH", "data/processed/quarantine/*.parquet"
+)
+GOLD_DATABASE_PATH = os.getenv("DBT_DUCKDB_PATH", "data/log_analytics.duckdb")
+
+
+def _has_files(pattern: str) -> bool:
+    fs, path = url_to_fs(pattern)
+    return bool(fs.glob(path))
+
 
 st.set_page_config(
     page_title="Log Analytics Engine",
@@ -20,13 +31,11 @@ st.set_page_config(
 st.title("Log Analytics Engine")
 st.markdown("Requisicoes, erros HTTP e registros rejeitados.")
 
-lake_exists = os.path.exists("data/processed/logs_lake")
-quarantine_exists = os.path.exists("data/processed/quarantine")
+lake_exists = _has_files(LAKE_PATH)
+quarantine_exists = _has_files(QUARANTINE_PATH)
 
 if not lake_exists:
-    st.error(
-        "data/processed/logs_lake nao existe. Execute python -m src.main --generate."
-    )
+    st.error(f"Nenhum Parquet em {LAKE_PATH}. Execute python -m src.main --generate.")
     st.stop()
 
 con = duckdb.connect()
@@ -50,6 +59,12 @@ if os.path.exists(GOLD_DATABASE_PATH):
             con = gold_connection
         else:
             gold_connection.close()
+
+for parquet_path in (LAKE_PATH, QUARANTINE_PATH):
+    if "://" in parquet_path:
+        filesystem = url_to_fs(parquet_path)[0]
+        if not con.filesystem_is_registered(filesystem.protocol[0]):
+            con.register_filesystem(filesystem)
 
 if gold_available:
     kpis = con.execute(

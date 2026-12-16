@@ -6,3 +6,6 @@ log_analytics_engine:
       type: duckdb
       path: "{{ env_var('DBT_DUCKDB_PATH', 'data/log_analytics.duckdb') }}"
       threads: 4
+      # Lets LOG_ANALYTICS_SILVER_PATH point to s3:// using the AWS_* variables.
+      filesystems:
+        - fs: s3

@@ -53,4 +53,4 @@ dbt run --project-dir dbt --profiles-dir dbt
 select * from analytics.stg_logs limit 10;
 ```
 
-The `LOG_ANALYTICS_SILVER_PATH` value is evaluated by dbt in the source definition. Use a path relative to the repository root or an absolute path.
+The `LOG_ANALYTICS_SILVER_PATH` value is evaluated by dbt in the source definition. Use a path relative to the repository root, an absolute path, or an `s3://` URL. For S3, the profile registers `s3fs`, which reads the standard `AWS_*` variables; copy `profiles.yml.example` again if your `profiles.yml` predates it.

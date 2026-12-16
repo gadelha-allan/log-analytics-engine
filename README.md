@@ -1,5 +1,10 @@
 # Log Analytics Engine
 
+[![CI](https://github.com/gadelha-allan/log-analytics-engine/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gadelha-allan/log-analytics-engine/actions/workflows/ci.yml)
+[![Coverage](https://codecov.io/gh/gadelha-allan/log-analytics-engine/branch/main/graph/badge.svg)](https://codecov.io/gh/gadelha-allan/log-analytics-engine)
+[![Python 3.10 | 3.11 | 3.12](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 [Português (Brasil)](README.pt-BR.md)
 
 Parses HTTP access logs with Polars and writes date-partitioned Parquet. Rejected records go to quarantine with their original lines and rejection reasons. DuckDB runs the SQL queries, and dbt builds the Gold models used by the Streamlit dashboard.
@@ -20,6 +25,27 @@ flowchart LR
 
 `generator.py` creates synthetic logs. `processor.py` parses and validates them, then writes the lake and quarantine. dbt builds the Gold tables, while [`sql/`](sql/README.md) contains the DuckDB queries.
 
+## Results
+
+Five million synthetic requests, median of three runs on a [GitHub Actions runner](https://github.com/gadelha-allan/log-analytics-engine/actions/runs/49794004276) (`ubuntu-latest`, Python 3.12, Polars 1.37.1):
+
+| Metric | Value |
+|---|---|
+| Throughput | 144,142 rows/s |
+| Processing time | 34.7 s |
+| Raw log → Parquet lake | 440.0 MB → 191.3 MB (56.5% smaller) |
+| Peak memory | 8.9 GB |
+
+The time covers parsing, quality rules, partitioned writes, and reading every Parquet back before publication. It excludes log generation. The lake keeps each original line in `raw` for auditing, and that column takes more than half of the Parquet size.
+
+Reproduce it with:
+
+```bash
+python -m src.benchmark --lines 5000000 --runs 3
+```
+
+Five million rows need about 9 GB of free memory; use `--lines 500000` on smaller machines. The benchmark works in a temporary directory, does not touch `data/`, and prints the same metrics. The [Benchmark workflow](.github/workflows/benchmark.yml) runs it on pull requests that change the pipeline. Results vary by environment: a [second run](https://github.com/gadelha-allan/log-analytics-engine/actions/runs/49795069501) on the same runner type measured 115,259 rows/s with the same size reduction and peak memory.
+
 ## Project layout
 
 ```text
@@ -27,7 +53,7 @@ log-analytics-engine/
 ├── src/                  # Pipeline, generator, query runner, and dashboard
 ├── dbt/                  # dbt staging, Gold dimensions, facts, and marts
 ├── sql/                  # Versioned DuckDB analytical queries
-├── docs/                 # Performance and execution-plan notes
+├── docs/                 # Data model, execution-plan notes, and images
 ├── tests/                # Unit, integration, and SQL tests
 ├── README.md             # Primary documentation (English)
 ├── README.pt-BR.md       # Portuguese documentation
@@ -43,6 +69,7 @@ log-analytics-engine/
 | Polars | Lazy, vectorized parsing and transformation |
 | Apache Parquet / PyArrow | Compressed columnar storage and partitioning |
 | DuckDB | In-process analytical SQL over Parquet |
+| fsspec / s3fs | S3 and MinIO storage |
 | dbt + dbt-duckdb | Medallion modeling, star schema, data tests, and documentation |
 | Streamlit / Plotly | Interactive dashboard |
 | pytest, Ruff, Black, MyPy | Tests and code quality |
@@ -59,7 +86,7 @@ pip install -r requirements.txt
 python -m src.main --generate --lines 10000
 ```
 
-With `--generate`, the default is five million lines when the input file does not exist. For containers, run `docker compose up --build`; the dashboard is exposed at `http://localhost:8501`.
+With `--generate`, the default is five million lines when the input file does not exist. For containers, run `docker compose up --build`; the dashboard is exposed at `http://localhost:8501`. The container generates five million lines by default, which needs about 9 GB of memory; on smaller machines, first run `docker compose run --rm log-engine python -m src.main --generate --lines 100000`, then `docker compose up --no-deps dashboard`.
 
 ## Command-line interface
 
@@ -95,6 +122,34 @@ During publication, previous directories are moved to sibling backups. Both prep
 This mechanism supports local execution with one process at a time. Replacing multiple directories is not an atomic transaction for concurrent readers: they may observe missing directories or outputs from different runs during replacement. It does not recover automatically after a process kill or power loss.
 
 Empty input is refused, including with `--full-refresh`. If every line is rejected, the run publishes all lines in quarantine and an empty lake with its schema in `_empty.parquet`; with `--full-refresh`, this replaces the previous dataset.
+
+## S3 and MinIO
+
+`--raw`, `--output`, and `--quarantine` also accept [fsspec](https://filesystem-spec.readthedocs.io/) URLs. S3 support is included and reads the standard AWS variables; set `AWS_ENDPOINT_URL` for MinIO or another compatible service:
+
+```bash
+export AWS_ENDPOINT_URL=http://localhost:9000  # omit for AWS S3
+export AWS_ACCESS_KEY_ID=...
+export AWS_SECRET_ACCESS_KEY=...
+
+python -m src.main \
+  --raw s3://logs/raw/server.log \
+  --output s3://logs/silver/logs_lake \
+  --quarantine s3://logs/silver/quarantine
+```
+
+Queries, dbt, and the dashboard read the same lake:
+
+```bash
+export LOG_ANALYTICS_SILVER_PATH='s3://logs/silver/logs_lake/**/*.parquet'
+export LOG_ANALYTICS_QUARANTINE_PATH='s3://logs/silver/quarantine/*.parquet'
+
+python -m src.query_lake --lake-path "$LOG_ANALYTICS_SILVER_PATH"
+dbt build --project-dir dbt --profiles-dir dbt
+streamlit run src/dashboard.py
+```
+
+The bucket must already exist, and the lake and quarantine must use separate prefixes inside it. The same `--full-refresh` rule applies. Outputs are prepared and validated in the system temporary directory (change it with `TMPDIR`), then uploaded. Published objects are first copied to a sibling `.<name>.backup-*` prefix and restored if the upload fails. As with local directories, use one writer at a time: readers may see a mix of old and new objects during replacement.
 
 ## Processed schema
 
@@ -149,6 +204,8 @@ See [`docs/gold-star-schema.md`](docs/gold-star-schema.md) for grains, relations
 streamlit run src/dashboard.py
 ```
 
+![Streamlit dashboard with KPIs, top endpoints, HTTP status distribution, daily traffic, and quarantine reasons](docs/images/dashboard.png)
+
 After `dbt build`, the dashboard reads Gold marts for KPIs, endpoint health, and daily traffic; before that it reads the Silver Parquet lake. It also shows HTTP status distribution and quarantine statistics.
 
 ## Tests and quality checks
@@ -164,7 +221,7 @@ mypy src/
 
 Tests use temporary directories and do not write to project data. `tests/test_reprocessing.py` runs the CLI and reads the final lake and quarantine Parquets to verify repeated rebuilds, refusal without the flag, complete replacement, and consistent output after parsing, writing, validation, backup, and publication failures. It checks record values, rejection reasons, types, and counts, and retries each failed rebuild.
 
-The original five-million-row benchmark produced 18.3 MB of Parquet from a 369.5 MB log (about 95% smaller) at roughly 430,000 rows/second; results vary by environment.
+CI runs these checks on Python 3.10, 3.11, and 3.12, builds the Docker image, and runs `dbt build` on a freshly generated lake. A failing dbt model, data test, or warning fails the workflow.
 
 ## License
 

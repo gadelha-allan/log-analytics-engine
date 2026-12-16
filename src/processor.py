@@ -9,6 +9,13 @@ from typing import TYPE_CHECKING, Any
 import polars as pl
 from polars.exceptions import ComputeError
 
+from .object_storage import (
+    has_files,
+    is_remote,
+    publish_remote,
+    resolve,
+    validate_destinations,
+)
 from .publication import publish_outputs
 
 if TYPE_CHECKING:
@@ -122,12 +129,61 @@ def _apply_quality_rules(lf: LazyFrame) -> tuple[LazyFrame, LazyFrame]:
     return valid, quarantine
 
 
+def _refuse_replacement(directory: str | Path) -> FullRefreshRequiredError:
+    return FullRefreshRequiredError(
+        f"Ja existem dados publicados em {directory}. "
+        "Nenhum arquivo foi substituido. Use --full-refresh para autorizar "
+        "a reconstrucao completa; a entrada deve conter todo o conjunto "
+        "que deseja publicar."
+    )
+
+
+def _process_remote_logs(
+    file_path: str | Path,
+    output_dir: str | Path,
+    quarantine_dir: str | Path,
+    full_refresh: bool,
+) -> dict[str, Any]:
+    """Run the local pipeline in a temporary directory around remote paths."""
+    remote_output = is_remote(output_dir) or is_remote(quarantine_dir)
+    if remote_output:
+        validate_destinations(output_dir, quarantine_dir)
+        if not full_refresh:
+            for url in (output_dir, quarantine_dir):
+                if has_files(url):
+                    raise _refuse_replacement(url)
+
+    with TemporaryDirectory(prefix="log-analytics-") as directory:
+        workspace = Path(directory)
+        if is_remote(file_path):
+            fs, remote_path = resolve(file_path)
+            if not fs.isfile(remote_path):
+                raise FileNotFoundError(f"Arquivo nao encontrado: {file_path}")
+            logger.info("Baixando %s", file_path)
+            local_path = workspace / "input.log"
+            fs.get_file(remote_path, str(local_path))
+            file_path = local_path
+
+        if not remote_output:
+            return process_logs(file_path, output_dir, quarantine_dir, full_refresh)
+
+        prepared = (workspace / "logs_lake", workspace / "quarantine")
+        result = process_logs(file_path, *prepared)
+        publish_remote(
+            ((prepared[0], output_dir), (prepared[1], quarantine_dir)),
+        )
+        return result
+
+
 def process_logs(
     file_path: str | Path,
     output_dir: str | Path = "data/processed/logs_lake",
     quarantine_dir: str | Path = "data/processed/quarantine",
     full_refresh: bool = False,
 ) -> dict[str, Any]:
+    if any(is_remote(path) for path in (file_path, output_dir, quarantine_dir)):
+        return _process_remote_logs(file_path, output_dir, quarantine_dir, full_refresh)
+
     file_path = Path(file_path)
     output_dir = Path(output_dir)
     quarantine_dir = Path(quarantine_dir)
@@ -150,12 +206,7 @@ def process_logs(
             if directory.exists() and any(
                 path.is_file() for path in directory.rglob("*")
             ):
-                raise FullRefreshRequiredError(
-                    f"Ja existem dados publicados em {directory}. "
-                    "Nenhum arquivo foi substituido. Use --full-refresh para autorizar "
-                    "a reconstrucao completa; a entrada deve conter todo o conjunto "
-                    "que deseja publicar."
-                )
+                raise _refuse_replacement(directory)
 
     logger.info("Iniciando pipeline: %s", file_path)
 

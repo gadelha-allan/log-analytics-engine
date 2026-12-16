@@ -1,5 +1,10 @@
 # Log Analytics Engine
 
+[![CI](https://github.com/gadelha-allan/log-analytics-engine/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gadelha-allan/log-analytics-engine/actions/workflows/ci.yml)
+[![Coverage](https://codecov.io/gh/gadelha-allan/log-analytics-engine/branch/main/graph/badge.svg)](https://codecov.io/gh/gadelha-allan/log-analytics-engine)
+[![Python 3.10 | 3.11 | 3.12](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 [English](README.md)
 
 Processa logs de acesso HTTP com Polars e grava Parquet particionado por data. Registros rejeitados ficam na quarentena com a linha original e o motivo. DuckDB executa as consultas SQL, e dbt constrói os modelos Gold usados pelo dashboard Streamlit.
@@ -27,6 +32,27 @@ flowchart LR
 | `docs/` | Modelo de dados e planos de execução |
 | `data/` | Logs e dados produzidos localmente, fora do Git |
 
+## Resultados
+
+Cinco milhões de requisições sintéticas, mediana de três execuções em um [runner do GitHub Actions](https://github.com/gadelha-allan/log-analytics-engine/actions/runs/49794004276) (`ubuntu-latest`, Python 3.12, Polars 1.37.1):
+
+| Métrica | Valor |
+|---|---|
+| Vazão | 144.142 linhas/s |
+| Tempo de processamento | 34,7 s |
+| Log bruto → lake Parquet | 440,0 MB → 191,3 MB (56,5% menor) |
+| Pico de memória | 8,9 GB |
+
+O tempo inclui parsing, regras de qualidade, escrita particionada e releitura de todos os Parquets antes da publicação. Não inclui a geração do log. O lake guarda cada linha original em `raw` para auditoria, e essa coluna ocupa mais da metade do Parquet.
+
+Para reproduzir:
+
+```bash
+python -m src.benchmark --lines 5000000 --runs 3
+```
+
+Cinco milhões de linhas exigem cerca de 9 GB de memória livre; use `--lines 500000` em máquinas menores. O benchmark usa um diretório temporário, não altera `data/` e imprime as mesmas métricas. O [workflow Benchmark](.github/workflows/benchmark.yml) o executa em pull requests que alteram o pipeline. Os resultados variam conforme o ambiente: uma [segunda execução](https://github.com/gadelha-allan/log-analytics-engine/actions/runs/49795069501) no mesmo tipo de runner mediu 115.259 linhas/s, com a mesma redução de tamanho e o mesmo pico de memória.
+
 ## Execução local
 
 Requer Python 3.10 ou superior. Na raiz do repositório:
@@ -49,6 +75,13 @@ docker compose up --build
 ```
 
 O serviço `log-engine` executa o pipeline com cinco milhões de linhas como padrão de geração. O `dashboard` atende em `http://localhost:8501`. O volume `./data:/app/data` mantém os dados no host.
+
+Cinco milhões de linhas exigem cerca de 9 GB de memória. Em máquinas menores, gere menos dados e suba só o dashboard:
+
+```bash
+docker compose run --rm log-engine python -m src.main --generate --lines 100000
+docker compose up --no-deps dashboard
+```
 
 Se já houver dados publicados, o pipeline exige `--full-refresh`, também no container:
 
@@ -90,6 +123,34 @@ Durante a publicação, os diretórios anteriores são movidos para backups ao l
 O mecanismo atende à execução local, com um processo por vez. A troca de vários diretórios não é uma transação atômica para leitores concorrentes: durante a substituição, eles podem encontrar diretórios ausentes ou saídas de execuções diferentes. Não há recuperação automática após encerramento forçado do processo ou queda de energia.
 
 Entrada vazia é recusada, inclusive com `--full-refresh`. Se todas as linhas forem rejeitadas, a execução publica todas na quarentena e um lake vazio com schema em `_empty.parquet`; com `--full-refresh`, isso substitui o conjunto anterior.
+
+## S3 e MinIO
+
+`--raw`, `--output` e `--quarantine` também aceitam URLs [fsspec](https://filesystem-spec.readthedocs.io/). O suporte a S3 já vem incluído e usa as variáveis padrão da AWS; defina `AWS_ENDPOINT_URL` para MinIO ou outro serviço compatível:
+
+```bash
+export AWS_ENDPOINT_URL=http://localhost:9000  # omita para AWS S3
+export AWS_ACCESS_KEY_ID=...
+export AWS_SECRET_ACCESS_KEY=...
+
+python -m src.main \
+  --raw s3://logs/raw/server.log \
+  --output s3://logs/silver/logs_lake \
+  --quarantine s3://logs/silver/quarantine
+```
+
+As consultas, o dbt e o dashboard leem o mesmo lake:
+
+```bash
+export LOG_ANALYTICS_SILVER_PATH='s3://logs/silver/logs_lake/**/*.parquet'
+export LOG_ANALYTICS_QUARANTINE_PATH='s3://logs/silver/quarantine/*.parquet'
+
+python -m src.query_lake --lake-path "$LOG_ANALYTICS_SILVER_PATH"
+dbt build --project-dir dbt --profiles-dir dbt
+streamlit run src/dashboard.py
+```
+
+O bucket precisa existir, e o lake e a quarentena devem usar prefixos separados dentro dele. A regra do `--full-refresh` é a mesma. As saídas são preparadas e validadas no diretório temporário do sistema (altere com `TMPDIR`) e depois enviadas. Os objetos publicados são antes copiados para um prefixo vizinho `.<nome>.backup-*` e restaurados se o envio falhar. Como nos diretórios locais, use um processo de escrita por vez: leitores podem encontrar objetos antigos e novos durante a substituição.
 
 ## Dados processados
 
@@ -153,6 +214,8 @@ Veja [`docs/dbt-medallion.md`](docs/dbt-medallion.md) e [`docs/gold-star-schema.
 streamlit run src/dashboard.py
 ```
 
+![Dashboard Streamlit com KPIs, principais endpoints, status HTTP, tráfego diário e motivos de quarentena](docs/images/dashboard.png)
+
 O dashboard consulta as agregações Gold quando disponíveis e usa o lake Silver nos demais casos. Mostra volume de requisições, erros HTTP, tamanho médio, endpoints, série diária e rejeições por motivo.
 
 ## Testes
@@ -171,11 +234,7 @@ Os testes usam diretórios temporários. Conferem campos extraídos, tipos, moti
 
 `tests/test_reprocessing.py` executa a CLI e lê os Parquets finais do lake e da quarentena. Confere reconstruções repetidas, recusa sem a flag, substituição completa e consistência após falhas de parsing, escrita, validação, backup e publicação. Verifica valores, motivos de rejeição, tipos e contagens, além de repetir cada reconstrução que falhou.
 
-A CI executa lint, formatação, Mypy e testes em Python 3.10, 3.11 e 3.12. Também constrói a imagem Docker e executa o pipeline com mil registros.
-
-## Medição de desempenho
-
-Uma execução anterior com cinco milhões de linhas gerou 18,3 MB de Parquet a partir de 369,5 MB de log, em 11,6 segundos de processamento. A medição usou Linux, Python 3.12, Polars 1.12.0 e PyArrow 17.0.0. Volume, schema, versões e hardware afetam esses resultados.
+A CI executa lint, formatação, Mypy e testes em Python 3.10, 3.11 e 3.12. Também constrói a imagem Docker, executa o pipeline com mil registros e roda `dbt build` sobre um lake recém-gerado. Falhas ou avisos em modelos e testes do dbt reprovam o workflow.
 
 ## Licença
 

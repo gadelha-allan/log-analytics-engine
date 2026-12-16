@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from .generator import generate_mock_logs
+from .object_storage import is_remote
 from .processor import FullRefreshRequiredError, process_logs
 
 logging.basicConfig(
@@ -25,11 +26,10 @@ def run_pipeline(
     lines: int = 5_000_000,
     full_refresh: bool = False,
 ) -> dict:
-    raw_path = Path(raw_path)
-    processed_dir = Path(processed_dir)
-    quarantine_dir = Path(quarantine_dir)
-
-    if not raw_path.exists():
+    if is_remote(raw_path):
+        if generate_if_missing:
+            raise ValueError("--generate exige um caminho local em --raw.")
+    elif not Path(raw_path).exists():
         if generate_if_missing:
             logger.warning("Arquivo %s nao existe; gerando %s linhas", raw_path, lines)
             generate_mock_logs(raw_path, lines=lines)
@@ -82,15 +82,19 @@ def main() -> None:
         description="Pipeline ETL para processamento de logs de servidor"
     )
     parser.add_argument(
-        "--raw", default="data/raw/server.log", help="Caminho do arquivo .log"
+        "--raw",
+        default="data/raw/server.log",
+        help="Caminho local ou URL fsspec do arquivo .log",
     )
     parser.add_argument(
-        "--output", default="data/processed/logs_lake", help="Diretorio de saida"
+        "--output",
+        default="data/processed/logs_lake",
+        help="Diretorio de saida ou URL fsspec, como s3://bucket/logs_lake",
     )
     parser.add_argument(
         "--quarantine",
         default="data/processed/quarantine",
-        help="Diretorio de quarentena",
+        help="Diretorio de quarentena ou URL fsspec",
     )
     parser.add_argument(
         "--generate", action="store_true", help="Gera logs se arquivo nao existir"
