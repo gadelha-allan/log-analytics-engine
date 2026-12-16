@@ -18,6 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
+    permissions:
+      contents: read
+      id-token: write  # Codecov authenticates through OIDC, without a stored token.
+
     strategy:
       fail-fast: false
       matrix:
@@ -56,6 +60,8 @@ jobs:
         uses: codecov/codecov-action@v5.5.5
         with:
           files: ./coverage.xml
+          # Pull requests from forks cannot request an OIDC token.
+          use_oidc: ${{ github.event.pull_request.head.repo.fork != true }}
           fail_ci_if_error: false
 
   dbt:
