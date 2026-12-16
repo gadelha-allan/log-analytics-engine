@@ -69,6 +69,7 @@ log-analytics-engine/
 | Polars | Lazy, vectorized parsing and transformation |
 | Apache Parquet / PyArrow | Compressed columnar storage and partitioning |
 | DuckDB | In-process analytical SQL over Parquet |
+| fsspec / s3fs | S3 and MinIO storage |
 | dbt + dbt-duckdb | Medallion modeling, star schema, data tests, and documentation |
 | Streamlit / Plotly | Interactive dashboard |
 | pytest, Ruff, Black, MyPy | Tests and code quality |
@@ -121,6 +122,34 @@ During publication, previous directories are moved to sibling backups. Both prep
 This mechanism supports local execution with one process at a time. Replacing multiple directories is not an atomic transaction for concurrent readers: they may observe missing directories or outputs from different runs during replacement. It does not recover automatically after a process kill or power loss.
 
 Empty input is refused, including with `--full-refresh`. If every line is rejected, the run publishes all lines in quarantine and an empty lake with its schema in `_empty.parquet`; with `--full-refresh`, this replaces the previous dataset.
+
+## S3 and MinIO
+
+`--raw`, `--output`, and `--quarantine` also accept [fsspec](https://filesystem-spec.readthedocs.io/) URLs. S3 support is included and reads the standard AWS variables; set `AWS_ENDPOINT_URL` for MinIO or another compatible service:
+
+```bash
+export AWS_ENDPOINT_URL=http://localhost:9000  # omit for AWS S3
+export AWS_ACCESS_KEY_ID=...
+export AWS_SECRET_ACCESS_KEY=...
+
+python -m src.main \
+  --raw s3://logs/raw/server.log \
+  --output s3://logs/silver/logs_lake \
+  --quarantine s3://logs/silver/quarantine
+```
+
+Queries, dbt, and the dashboard read the same lake:
+
+```bash
+export LOG_ANALYTICS_SILVER_PATH='s3://logs/silver/logs_lake/**/*.parquet'
+export LOG_ANALYTICS_QUARANTINE_PATH='s3://logs/silver/quarantine/*.parquet'
+
+python -m src.query_lake --lake-path "$LOG_ANALYTICS_SILVER_PATH"
+dbt build --project-dir dbt --profiles-dir dbt
+streamlit run src/dashboard.py
+```
+
+The bucket must already exist, and the lake and quarantine must use separate prefixes inside it. The same `--full-refresh` rule applies. Outputs are prepared and validated in the system temporary directory (change it with `TMPDIR`), then uploaded. Published objects are first copied to a sibling `.<name>.backup-*` prefix and restored if the upload fails. As with local directories, use one writer at a time: readers may see a mix of old and new objects during replacement.
 
 ## Processed schema
 

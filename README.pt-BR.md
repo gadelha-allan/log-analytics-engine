@@ -124,6 +124,34 @@ O mecanismo atende à execução local, com um processo por vez. A troca de vár
 
 Entrada vazia é recusada, inclusive com `--full-refresh`. Se todas as linhas forem rejeitadas, a execução publica todas na quarentena e um lake vazio com schema em `_empty.parquet`; com `--full-refresh`, isso substitui o conjunto anterior.
 
+## S3 e MinIO
+
+`--raw`, `--output` e `--quarantine` também aceitam URLs [fsspec](https://filesystem-spec.readthedocs.io/). O suporte a S3 já vem incluído e usa as variáveis padrão da AWS; defina `AWS_ENDPOINT_URL` para MinIO ou outro serviço compatível:
+
+```bash
+export AWS_ENDPOINT_URL=http://localhost:9000  # omita para AWS S3
+export AWS_ACCESS_KEY_ID=...
+export AWS_SECRET_ACCESS_KEY=...
+
+python -m src.main \
+  --raw s3://logs/raw/server.log \
+  --output s3://logs/silver/logs_lake \
+  --quarantine s3://logs/silver/quarantine
+```
+
+As consultas, o dbt e o dashboard leem o mesmo lake:
+
+```bash
+export LOG_ANALYTICS_SILVER_PATH='s3://logs/silver/logs_lake/**/*.parquet'
+export LOG_ANALYTICS_QUARANTINE_PATH='s3://logs/silver/quarantine/*.parquet'
+
+python -m src.query_lake --lake-path "$LOG_ANALYTICS_SILVER_PATH"
+dbt build --project-dir dbt --profiles-dir dbt
+streamlit run src/dashboard.py
+```
+
+O bucket precisa existir, e o lake e a quarentena devem usar prefixos separados dentro dele. A regra do `--full-refresh` é a mesma. As saídas são preparadas e validadas no diretório temporário do sistema (altere com `TMPDIR`) e depois enviadas. Os objetos publicados são antes copiados para um prefixo vizinho `.<nome>.backup-*` e restaurados se o envio falhar. Como nos diretórios locais, use um processo de escrita por vez: leitores podem encontrar objetos antigos e novos durante a substituição.
+
 ## Dados processados
 
 O lake fica em `data/processed/logs_lake/dt_partition=AAAA-MM-DD/*.parquet`.
