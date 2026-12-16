@@ -158,6 +158,8 @@ Veja [`docs/dbt-medallion.md`](docs/dbt-medallion.md) e [`docs/gold-star-schema.
 streamlit run src/dashboard.py
 ```
 
+![Dashboard Streamlit com KPIs, principais endpoints, status HTTP, tráfego diário e motivos de quarentena](docs/images/dashboard.png)
+
 O dashboard consulta as agregações Gold quando disponíveis e usa o lake Silver nos demais casos. Mostra volume de requisições, erros HTTP, tamanho médio, endpoints, série diária e rejeições por motivo.
 
 ## Testes

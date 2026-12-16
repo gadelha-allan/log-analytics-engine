@@ -32,7 +32,7 @@ log-analytics-engine/
 ├── src/                  # Pipeline, generator, query runner, and dashboard
 ├── dbt/                  # dbt staging, Gold dimensions, facts, and marts
 ├── sql/                  # Versioned DuckDB analytical queries
-├── docs/                 # Performance and execution-plan notes
+├── docs/                 # Data model, execution-plan notes, and images
 ├── tests/                # Unit, integration, and SQL tests
 ├── README.md             # Primary documentation (English)
 ├── README.pt-BR.md       # Portuguese documentation
@@ -153,6 +153,8 @@ See [`docs/gold-star-schema.md`](docs/gold-star-schema.md) for grains, relations
 ```bash
 streamlit run src/dashboard.py
 ```
+
+![Streamlit dashboard with KPIs, top endpoints, HTTP status distribution, daily traffic, and quarantine reasons](docs/images/dashboard.png)
 
 After `dbt build`, the dashboard reads Gold marts for KPIs, endpoint health, and daily traffic; before that it reads the Silver Parquet lake. It also shows HTTP status distribution and quarantine statistics.
 
