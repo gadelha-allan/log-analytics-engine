@@ -25,6 +25,27 @@ flowchart LR
 
 `generator.py` creates synthetic logs. `processor.py` parses and validates them, then writes the lake and quarantine. dbt builds the Gold tables, while [`sql/`](sql/README.md) contains the DuckDB queries.
 
+## Results
+
+Five million synthetic requests, median of three runs on a [GitHub Actions runner](https://github.com/gadelha-allan/log-analytics-engine/actions/runs/49794004276) (`ubuntu-latest`, Python 3.12, Polars 1.37.1):
+
+| Metric | Value |
+|---|---|
+| Throughput | 144,142 rows/s |
+| Processing time | 34.7 s |
+| Raw log → Parquet lake | 440.0 MB → 191.3 MB (56.5% smaller) |
+| Peak memory | 8.9 GB |
+
+The time covers parsing, quality rules, partitioned writes, and reading every Parquet back before publication. It excludes log generation. The lake keeps each original line in `raw` for auditing, and that column takes more than half of the Parquet size.
+
+Reproduce it with:
+
+```bash
+python -m src.benchmark --lines 5000000 --runs 3
+```
+
+Five million rows need about 9 GB of free memory; use `--lines 500000` on smaller machines. The benchmark works in a temporary directory, does not touch `data/`, and prints the same metrics. The [Benchmark workflow](.github/workflows/benchmark.yml) runs it on pull requests that change the pipeline. Results vary by environment.
+
 ## Project layout
 
 ```text
@@ -64,7 +85,7 @@ pip install -r requirements.txt
 python -m src.main --generate --lines 10000
 ```
 
-With `--generate`, the default is five million lines when the input file does not exist. For containers, run `docker compose up --build`; the dashboard is exposed at `http://localhost:8501`.
+With `--generate`, the default is five million lines when the input file does not exist. For containers, run `docker compose up --build`; the dashboard is exposed at `http://localhost:8501`. The container generates five million lines by default, which needs about 9 GB of memory; on smaller machines, first run `docker compose run --rm log-engine python -m src.main --generate --lines 100000`, then `docker compose up --no-deps dashboard`.
 
 ## Command-line interface
 
@@ -171,7 +192,7 @@ mypy src/
 
 Tests use temporary directories and do not write to project data. `tests/test_reprocessing.py` runs the CLI and reads the final lake and quarantine Parquets to verify repeated rebuilds, refusal without the flag, complete replacement, and consistent output after parsing, writing, validation, backup, and publication failures. It checks record values, rejection reasons, types, and counts, and retries each failed rebuild.
 
-The original five-million-row benchmark produced 18.3 MB of Parquet from a 369.5 MB log (about 95% smaller) at roughly 430,000 rows/second; results vary by environment.
+CI runs these checks on Python 3.10, 3.11, and 3.12, builds the Docker image, and runs `dbt build` on a freshly generated lake. A failing dbt model, data test, or warning fails the workflow.
 
 ## License
 
