@@ -44,7 +44,7 @@ Reproduce it with:
 python -m src.benchmark --lines 5000000 --runs 3
 ```
 
-Five million rows need about 9 GB of free memory; use `--lines 500000` on smaller machines. The benchmark works in a temporary directory, does not touch `data/`, and prints the same metrics. The [Benchmark workflow](.github/workflows/benchmark.yml) runs it on pull requests that change the pipeline. Results vary by environment.
+Five million rows need about 9 GB of free memory; use `--lines 500000` on smaller machines. The benchmark works in a temporary directory, does not touch `data/`, and prints the same metrics. The [Benchmark workflow](.github/workflows/benchmark.yml) runs it on pull requests that change the pipeline. Results vary by environment: a [second run](https://github.com/gadelha-allan/log-analytics-engine/actions/runs/49795069501) on the same runner type measured 115,259 rows/s with the same size reduction and peak memory.
 
 ## Project layout
 

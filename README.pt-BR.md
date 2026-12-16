@@ -51,7 +51,7 @@ Para reproduzir:
 python -m src.benchmark --lines 5000000 --runs 3
 ```
 
-Cinco milhões de linhas exigem cerca de 9 GB de memória livre; use `--lines 500000` em máquinas menores. O benchmark usa um diretório temporário, não altera `data/` e imprime as mesmas métricas. O [workflow Benchmark](.github/workflows/benchmark.yml) o executa em pull requests que alteram o pipeline. Os resultados variam conforme o ambiente.
+Cinco milhões de linhas exigem cerca de 9 GB de memória livre; use `--lines 500000` em máquinas menores. O benchmark usa um diretório temporário, não altera `data/` e imprime as mesmas métricas. O [workflow Benchmark](.github/workflows/benchmark.yml) o executa em pull requests que alteram o pipeline. Os resultados variam conforme o ambiente: uma [segunda execução](https://github.com/gadelha-allan/log-analytics-engine/actions/runs/49795069501) no mesmo tipo de runner mediu 115.259 linhas/s, com a mesma redução de tamanho e o mesmo pico de memória.
 
 ## Execução local
 
