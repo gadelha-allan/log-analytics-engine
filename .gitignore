@@ -222,6 +222,7 @@ __marimo__/
 data/raw/*.log
 data/processed/
 data/*.duckdb
+.benchmark-*/
 
 # --- Arquivos de Sistema Operacional ---
 .DS_Store
