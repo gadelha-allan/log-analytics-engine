@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 import polars as pl
+import pyarrow.parquet as pq
 from polars.exceptions import ComputeError
 
 from .object_storage import (
@@ -50,12 +51,14 @@ _LOG_SCHEMA = pl.Schema(
     }
 )
 _QUARANTINE_SCHEMA = pl.Schema({**_LOG_SCHEMA, "rejection_reason": pl.String()})
+_VALIDATION_BATCH_SIZE = 65_536
 
 
 def _validate_prepared_output(
     directory: Path, expected_schema: pl.Schema, expected_count: int
-) -> pl.DataFrame:
+) -> None:
     parquet_files = sorted(directory.rglob("*.parquet"))
+    actual_count = 0
     for parquet_file in parquet_files:
         schema = pl.scan_parquet(parquet_file, hive_partitioning=False).collect_schema()
         if schema != expected_schema:
@@ -64,18 +67,15 @@ def _validate_prepared_output(
                 f"esperado {expected_schema}, encontrado {schema}"
             )
 
-    # Read the data pages as well as metadata before replacing published files.
-    prepared = (
-        pl.read_parquet(parquet_files, hive_partitioning=False)
-        if parquet_files
-        else pl.DataFrame(schema=expected_schema)
-    )
-    if prepared.height != expected_count:
+        # Metadata alone would miss corruption in the data pages.
+        with pq.ParquetFile(parquet_file) as parquet:
+            for batch in parquet.iter_batches(batch_size=_VALIDATION_BATCH_SIZE):
+                actual_count += batch.num_rows
+    if actual_count != expected_count:
         raise ValueError(
             f"Contagem invalida em {directory}: "
-            f"esperados {expected_count} registros, encontrados {prepared.height}"
+            f"esperados {expected_count} registros, encontrados {actual_count}"
         )
-    return prepared
 
 
 def _extract_and_type(lf: LazyFrame) -> LazyFrame:
@@ -94,39 +94,19 @@ def _extract_and_type(lf: LazyFrame) -> LazyFrame:
     )
 
 
-def _apply_quality_rules(lf: LazyFrame) -> tuple[LazyFrame, LazyFrame]:
-    unmatched = lf.filter(
-        pl.col("ip").is_null() | pl.col("status").is_null() | pl.col("size").is_null()
-    ).with_columns(pl.lit("regex_mismatch").alias("rejection_reason"))
-
-    matched = lf.filter(
-        pl.col("ip").is_not_null()
-        & pl.col("status").is_not_null()
-        & pl.col("size").is_not_null()
+def _apply_quality_rules(lf: LazyFrame) -> LazyFrame:
+    """Add the first broken rule of each line, or null when the line is valid."""
+    return lf.with_columns(
+        pl.when(pl.any_horizontal(pl.col("ip", "status", "size").is_null()))
+        .then(pl.lit("regex_mismatch"))
+        .when(~pl.col("status").is_between(100, 599))
+        .then(pl.lit("invalid_status"))
+        .when(pl.col("size") < 0)
+        .then(pl.lit("negative_size"))
+        .when(pl.col("dt_partition").is_null())
+        .then(pl.lit("invalid_date"))
+        .alias("rejection_reason")
     )
-
-    invalid_status = matched.filter(
-        ~pl.col("status").is_between(100, 599)
-    ).with_columns(pl.lit("invalid_status").alias("rejection_reason"))
-
-    valid_status = matched.filter(pl.col("status").is_between(100, 599))
-
-    invalid_size = valid_status.filter(pl.col("size") < 0).with_columns(
-        pl.lit("negative_size").alias("rejection_reason")
-    )
-
-    valid_size = valid_status.filter(pl.col("size") >= 0)
-
-    invalid_date = valid_size.filter(pl.col("dt_partition").is_null()).with_columns(
-        pl.lit("invalid_date").alias("rejection_reason")
-    )
-
-    valid = valid_size.filter(pl.col("dt_partition").is_not_null())
-    quarantine = pl.concat(
-        [unmatched, invalid_status, invalid_size, invalid_date], how="diagonal"
-    )
-
-    return valid, quarantine
 
 
 def _refuse_replacement(directory: str | Path) -> FullRefreshRequiredError:
@@ -172,7 +152,12 @@ def _process_remote_logs(
         publish_remote(
             ((prepared[0], output_dir), (prepared[1], quarantine_dir)),
         )
-        return result
+        # The local result points to the temporary directory removed on exit.
+        return {
+            **result,
+            "lake_path": str(output_dir),
+            "quarantine_path": str(quarantine_dir),
+        }
 
 
 def process_logs(
@@ -227,21 +212,30 @@ def process_logs(
             )
         logger.info("Total de linhas de entrada: %s", f"{total_input:,}")
 
-        lf_typed = _extract_and_type(lf_raw)
-        lf_valid, lf_quarantine = _apply_quality_rules(lf_typed)
+        lf_checked = _apply_quality_rules(_extract_and_type(lf_raw))
+        is_valid = pl.col("rejection_reason").is_null()
+        lf_valid = lf_checked.filter(is_valid).drop("rejection_reason")
+        lf_quarantine = lf_checked.filter(~is_valid)
 
-        valid_count = lf_valid.select(pl.len()).collect().item()
-        quarantine_count = lf_quarantine.select(pl.len()).collect().item()
+        # Each collect or sink parses the whole input again, so take every count in
+        # one pass. The in-memory engine would hold all parsed lines at once.
+        counts = dict(
+            lf_checked.group_by("rejection_reason")
+            .agg(pl.len())
+            .collect(engine="streaming")
+            .iter_rows()
+        )
+        valid_count = counts.pop(None, 0)
+        quarantine_count = sum(counts.values())
+        rejection_breakdown = [
+            {"rejection_reason": reason, "count": count}
+            for reason, count in sorted(counts.items())
+        ]
         if total_input != valid_count + quarantine_count:
             raise ValueError(
                 f"Contagem inconsistente para {file_path}: entrada={total_input}, "
                 f"validos={valid_count}, rejeitados={quarantine_count}"
             )
-        rejection_breakdown = (
-            lf_quarantine.group_by("rejection_reason")
-            .agg(pl.len().alias("count"))
-            .collect()
-        )
 
         logger.info(
             "Qualidade - Validos: %s | Rejeitados: %s | Taxa: %.2f%%",
@@ -249,7 +243,7 @@ def process_logs(
             f"{quarantine_count:,}",
             (quarantine_count / total_input * 100) if total_input else 0,
         )
-        for row in rejection_breakdown.iter_rows(named=True):
+        for row in rejection_breakdown:
             logger.info(
                 "  -> %s: %s registros", row["rejection_reason"], f'{row["count"]:,}'
             )
@@ -285,8 +279,8 @@ def process_logs(
                 logger.info("Preparando quarentena em %s", quarantine_stage)
                 lf_quarantine.sink_parquet(quarantine_stage / "quarantine.parquet")
 
-            valid = _validate_prepared_output(lake_stage, _LOG_SCHEMA, valid_count)
-            quarantine = _validate_prepared_output(
+            _validate_prepared_output(lake_stage, _LOG_SCHEMA, valid_count)
+            _validate_prepared_output(
                 quarantine_stage, _QUARANTINE_SCHEMA, quarantine_count
             )
             logger.info(
@@ -299,14 +293,14 @@ def process_logs(
             )
 
         return {
-            "valid": valid,
-            "quarantine": quarantine if quarantine_count else None,
+            "lake_path": str(output_dir),
+            "quarantine_path": str(quarantine_dir),
             "metrics": {
                 "total_input": total_input,
                 "valid_count": valid_count,
                 "quarantine_count": quarantine_count,
                 "rejection_rate": quarantine_count / total_input if total_input else 0,
-                "rejection_breakdown": rejection_breakdown.to_dicts(),
+                "rejection_breakdown": rejection_breakdown,
             },
         }
 

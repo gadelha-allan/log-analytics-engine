@@ -69,6 +69,7 @@ def test_pipeline_le_e_publica_no_s3(
 
     assert result["metrics"]["valid_count"] == 2
     assert result["metrics"]["quarantine_count"] == 3
+    assert (result["lake_path"], result["quarantine_path"]) == (LAKE, QUARANTINE)
     published = set(_snapshot(s3))
     assert "logs/silver/quarantine/quarantine.parquet" in published
     assert any("logs_lake/dt_partition=2026-07-27/" in key for key in published)
@@ -82,8 +83,11 @@ def test_entrada_s3_com_saida_local(
 ) -> None:
     s3.put_file(str(mock_log_file), "logs/raw/server.log")
 
-    process_logs("s3://logs/raw/server.log", *temp_output_dirs)
+    result = process_logs("s3://logs/raw/server.log", *temp_output_dirs)
 
+    assert (result["lake_path"], result["quarantine_path"]) == tuple(
+        str(directory) for directory in temp_output_dirs
+    )
     assert list(temp_output_dirs[0].rglob("*.parquet"))
 
 

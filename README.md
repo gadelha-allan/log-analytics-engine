@@ -27,14 +27,14 @@ flowchart LR
 
 ## Results
 
-Five million synthetic requests, median of three runs on a [GitHub Actions runner](https://github.com/gadelha-allan/log-analytics-engine/actions/runs/49794004276) (`ubuntu-latest`, Python 3.12, Polars 1.37.1):
+Five million synthetic requests, median of three runs on a [GitHub Actions runner](https://github.com/gadelha-allan/log-analytics-engine/actions/runs/49800046537) (`ubuntu-latest`, Python 3.12, Polars 1.37.1):
 
 | Metric | Value |
 |---|---|
-| Throughput | 144,142 rows/s |
-| Processing time | 34.7 s |
+| Throughput | 424,313 rows/s |
+| Processing time | 11.8 s |
 | Raw log → Parquet lake | 440.0 MB → 191.3 MB (56.5% smaller) |
-| Peak memory | 8.9 GB |
+| Peak memory | 2.0 GB |
 
 The time covers parsing, quality rules, partitioned writes, and reading every Parquet back before publication. It excludes log generation. The lake keeps each original line in `raw` for auditing, and that column takes more than half of the Parquet size.
 
@@ -44,7 +44,7 @@ Reproduce it with:
 python -m src.benchmark --lines 5000000 --runs 3
 ```
 
-Five million rows need about 9 GB of free memory; use `--lines 500000` on smaller machines. The benchmark works in a temporary directory, does not touch `data/`, and prints the same metrics. The [Benchmark workflow](.github/workflows/benchmark.yml) runs it on pull requests that change the pipeline. Results vary by environment: a [second run](https://github.com/gadelha-allan/log-analytics-engine/actions/runs/49795069501) on the same runner type measured 115,259 rows/s with the same size reduction and peak memory.
+Five million rows need about 2.5 GB of free memory; use `--lines 500000` on smaller machines. The benchmark works in a temporary directory, does not touch `data/`, and prints the same metrics. The [Benchmark workflow](.github/workflows/benchmark.yml) runs it on pull requests that change the pipeline. Results vary by environment, including between runners of the same type.
 
 ## Project layout
 
@@ -86,7 +86,7 @@ pip install -r requirements.txt
 python -m src.main --generate --lines 10000
 ```
 
-With `--generate`, the default is five million lines when the input file does not exist. For containers, run `docker compose up --build`; the dashboard is exposed at `http://localhost:8501`. The container generates five million lines by default, which needs about 9 GB of memory; on smaller machines, first run `docker compose run --rm log-engine python -m src.main --generate --lines 100000`, then `docker compose up --no-deps dashboard`.
+With `--generate`, the default is five million lines when the input file does not exist. For containers, run `docker compose up --build`; the dashboard is exposed at `http://localhost:8501`. The container generates five million lines by default, which needs about 2.5 GB of memory; on smaller machines, first run `docker compose run --rm log-engine python -m src.main --generate --lines 100000`, then `docker compose up --no-deps dashboard`.
 
 ## Command-line interface
 
@@ -115,13 +115,31 @@ python -m src.main --raw data/raw/server.log
 python -m src.main --raw data/raw/server.log --full-refresh
 ```
 
-The lake and quarantine are prepared in temporary directories beside their destinations. Every Parquet is read back to check its schema and row count before replacement. Parsing, writing, or validation failures preserve published files and remove the temporary directories. The two destinations must be separate directories, with neither nested inside the other.
+The lake and quarantine are prepared in temporary directories beside their destinations. Every Parquet is read back in batches to check its schema and row count before replacement. Parsing, writing, or validation failures preserve published files and remove the temporary directories. The two destinations must be separate directories, with neither nested inside the other.
 
 During publication, previous directories are moved to sibling backups. Both prepared outputs are installed from the same run, including an empty quarantine when no lines are rejected. A publication failure restores the previous directories; backups are removed after both replacements succeed or recovery completes. If recovery fails, the error reports the retained backup paths. Failure to delete a backup after publication is logged without undoing the new output. After a successful recovery, fix the cause and retry with the complete input and `--full-refresh`.
 
 This mechanism supports local execution with one process at a time. Replacing multiple directories is not an atomic transaction for concurrent readers: they may observe missing directories or outputs from different runs during replacement. It does not recover automatically after a process kill or power loss.
 
 Empty input is refused, including with `--full-refresh`. If every line is rejected, the run publishes all lines in quarantine and an empty lake with its schema in `_empty.parquet`; with `--full-refresh`, this replaces the previous dataset.
+
+For Python callers, `process_logs()` and `run_pipeline()` return `lake_path`, `quarantine_path`, and `metrics`. Paths are strings with the published directories, or their URLs on object storage; the quarantine is empty when there are no rejections. The pipeline keeps only counts and the rejection breakdown in memory for its return value. The return value no longer contains DataFrames under `valid` or `quarantine`; read the published Parquets when you need records:
+
+```python
+import polars as pl
+
+from src.main import run_pipeline
+
+result = run_pipeline("data/raw/server.log", full_refresh=True)
+
+valid = pl.scan_parquet(f"{result['lake_path']}/**/*.parquet")
+errors = valid.filter(pl.col("is_error")).collect()
+
+if result["metrics"]["quarantine_count"]:
+    rejected = pl.read_parquet(f"{result['quarantine_path']}/quarantine.parquet")
+```
+
+`scan_parquet` loads only the filtered rows, so prefer it over `read_parquet` for a large lake. `quarantine.parquet` does not exist when nothing was rejected.
 
 ## S3 and MinIO
 

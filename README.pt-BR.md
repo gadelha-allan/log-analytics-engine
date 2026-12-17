@@ -34,14 +34,14 @@ flowchart LR
 
 ## Resultados
 
-Cinco milhões de requisições sintéticas, mediana de três execuções em um [runner do GitHub Actions](https://github.com/gadelha-allan/log-analytics-engine/actions/runs/49794004276) (`ubuntu-latest`, Python 3.12, Polars 1.37.1):
+Cinco milhões de requisições sintéticas, mediana de três execuções em um [runner do GitHub Actions](https://github.com/gadelha-allan/log-analytics-engine/actions/runs/49800046537) (`ubuntu-latest`, Python 3.12, Polars 1.37.1):
 
 | Métrica | Valor |
 |---|---|
-| Vazão | 144.142 linhas/s |
-| Tempo de processamento | 34,7 s |
+| Vazão | 424.313 linhas/s |
+| Tempo de processamento | 11,8 s |
 | Log bruto → lake Parquet | 440,0 MB → 191,3 MB (56,5% menor) |
-| Pico de memória | 8,9 GB |
+| Pico de memória | 2,0 GB |
 
 O tempo inclui parsing, regras de qualidade, escrita particionada e releitura de todos os Parquets antes da publicação. Não inclui a geração do log. O lake guarda cada linha original em `raw` para auditoria, e essa coluna ocupa mais da metade do Parquet.
 
@@ -51,7 +51,7 @@ Para reproduzir:
 python -m src.benchmark --lines 5000000 --runs 3
 ```
 
-Cinco milhões de linhas exigem cerca de 9 GB de memória livre; use `--lines 500000` em máquinas menores. O benchmark usa um diretório temporário, não altera `data/` e imprime as mesmas métricas. O [workflow Benchmark](.github/workflows/benchmark.yml) o executa em pull requests que alteram o pipeline. Os resultados variam conforme o ambiente: uma [segunda execução](https://github.com/gadelha-allan/log-analytics-engine/actions/runs/49795069501) no mesmo tipo de runner mediu 115.259 linhas/s, com a mesma redução de tamanho e o mesmo pico de memória.
+Cinco milhões de linhas exigem cerca de 2,5 GB de memória livre; use `--lines 500000` em máquinas menores. O benchmark usa um diretório temporário, não altera `data/` e imprime as mesmas métricas. O [workflow Benchmark](.github/workflows/benchmark.yml) o executa em pull requests que alteram o pipeline. Os resultados variam conforme o ambiente, inclusive entre runners do mesmo tipo.
 
 ## Execução local
 
@@ -76,7 +76,7 @@ docker compose up --build
 
 O serviço `log-engine` executa o pipeline com cinco milhões de linhas como padrão de geração. O `dashboard` atende em `http://localhost:8501`. O volume `./data:/app/data` mantém os dados no host.
 
-Cinco milhões de linhas exigem cerca de 9 GB de memória. Em máquinas menores, gere menos dados e suba só o dashboard:
+Cinco milhões de linhas exigem cerca de 2,5 GB de memória. Em máquinas menores, gere menos dados e suba só o dashboard:
 
 ```bash
 docker compose run --rm log-engine python -m src.main --generate --lines 100000
@@ -116,13 +116,31 @@ python -m src.main --raw data/raw/server.log
 python -m src.main --raw data/raw/server.log --full-refresh
 ```
 
-O lake e a quarentena são preparados em diretórios temporários ao lado dos destinos. Todos os Parquets são relidos para conferir schema e contagem antes da substituição. Falhas de parsing, escrita ou validação preservam os arquivos publicados e removem os temporários. Os destinos precisam ser separados, sem um dentro do outro.
+O lake e a quarentena são preparados em diretórios temporários ao lado dos destinos. Todos os Parquets são relidos em lotes para conferir schema e contagem antes da substituição. Falhas de parsing, escrita ou validação preservam os arquivos publicados e removem os temporários. Os destinos precisam ser separados, sem um dentro do outro.
 
 Durante a publicação, os diretórios anteriores são movidos para backups ao lado dos destinos. As duas saídas preparadas vêm da mesma execução, incluindo uma quarentena vazia quando não há rejeitados. Uma falha na publicação restaura os diretórios anteriores; os backups são removidos após concluir as duas substituições ou a recuperação. Se a recuperação falhar, o erro informa os caminhos dos backups preservados. Falhas ao apagar um backup após a publicação são registradas sem desfazer a nova saída. Após uma recuperação bem-sucedida, corrija a causa e tente novamente com a entrada completa e `--full-refresh`.
 
 O mecanismo atende à execução local, com um processo por vez. A troca de vários diretórios não é uma transação atômica para leitores concorrentes: durante a substituição, eles podem encontrar diretórios ausentes ou saídas de execuções diferentes. Não há recuperação automática após encerramento forçado do processo ou queda de energia.
 
 Entrada vazia é recusada, inclusive com `--full-refresh`. Se todas as linhas forem rejeitadas, a execução publica todas na quarentena e um lake vazio com schema em `_empty.parquet`; com `--full-refresh`, isso substitui o conjunto anterior.
+
+Em Python, `process_logs()` e `run_pipeline()` retornam `lake_path`, `quarantine_path` e `metrics`. Os caminhos são strings com os diretórios publicados, ou suas URLs em object storage; a quarentena fica vazia quando não há rejeitados. Para montar o retorno, o pipeline mantém em memória apenas contagens e motivos de rejeição agregados. O retorno não contém mais DataFrames em `valid` ou `quarantine`; leia os Parquets publicados quando precisar dos registros:
+
+```python
+import polars as pl
+
+from src.main import run_pipeline
+
+result = run_pipeline("data/raw/server.log", full_refresh=True)
+
+valid = pl.scan_parquet(f"{result['lake_path']}/**/*.parquet")
+errors = valid.filter(pl.col("is_error")).collect()
+
+if result["metrics"]["quarantine_count"]:
+    rejected = pl.read_parquet(f"{result['quarantine_path']}/quarantine.parquet")
+```
+
+`scan_parquet` carrega só as linhas filtradas, então prefira-o a `read_parquet` em um lake grande. `quarantine.parquet` não existe quando nada foi rejeitado.
 
 ## S3 e MinIO
 

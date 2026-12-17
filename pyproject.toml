@@ -64,5 +64,5 @@ check_untyped_defs = true
 show_error_codes = true
 
 [[tool.mypy.overrides]]
-module = ["fsspec", "fsspec.*", "plotly", "plotly.*"]
+module = ["fsspec", "fsspec.*", "plotly", "plotly.*", "pyarrow", "pyarrow.*"]
 ignore_missing_imports = true
